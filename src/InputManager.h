@@ -92,11 +92,14 @@ private:
     /// @brief 为某个日期框弹出/刷新日历并定位（重复点击同一框不重弹，见实现）
     void showDatePicker(QDateEdit *edit);
 
-    AeaQt::Keyboard *keyboard = nullptr;          // 26 键全键盘
-    AeaQt::T9Keyboard *t9Keyboard = nullptr;      // 九宫格（含数字模式，懒创建）
-    AeaQt::DatePicker *datePicker = nullptr;      // 触屏日期选择器（懒创建）
-    QWidget *mainWidget = nullptr;
-    QWidget *currentInput = nullptr;
+    // 全部 QPointer 化：这些控件挂在 mainWidget 下，宿主重建页面/主窗时可能先于
+    // 本单例销毁（单例是函数内静态，活到进程退出）。裸指针会在销毁后继续被
+    // focusChanged / eventFilter 解引用 → UAF；QPointer 自动归零，判空即安全
+    QPointer<AeaQt::Keyboard> keyboard;           // 26 键全键盘
+    QPointer<AeaQt::T9Keyboard> t9Keyboard;       // 九宫格（含数字模式，懒创建）
+    QPointer<AeaQt::DatePicker> datePicker;       // 触屏日期选择器（懒创建）
+    QPointer<QWidget> mainWidget;
+    QPointer<QWidget> currentInput;
     QPointer<QDateEdit> currentDateEdit;          ///< 正在被日历编辑的日期框
     bool m_chineseLocale = true;                  ///< 日历文案语言
     TextLayout m_layout = Qwerty;

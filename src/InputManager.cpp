@@ -33,6 +33,15 @@ InputManager::InputManager(QObject *parent) : QObject(parent)
 void InputManager::Init(QWidget *parent)
 {
     mainWidget = parent;
+    // 主窗销毁后全局事件过滤器仍在 qApp 上：后续每次鼠标事件都会打到已销毁的
+    // 主窗子树（focusChanged / eventFilter 里的 mainWidget->mapToGlobal）→ UAF。
+    // 挂 destroyed 摘过滤器，主窗一走这条链就断
+    if (mainWidget) {
+        connect(mainWidget, &QObject::destroyed, this, [this]() {
+            if (qApp)
+                qApp->removeEventFilter(this);
+        });
+    }
 
     // 必须挂到主窗口（Qt6 移植修正）：无父 Tool 窗在 Weston/X11 下每次 show
     // 都被当作新 top-level surface 抢激活权——主窗失活触发 focusChanged(nullptr)
@@ -154,7 +163,8 @@ void InputManager::setTextLayout(TextLayout layout)
 
     if (wasShown && currentInput) {
         QWidget *input = currentInput;
-        old->hide();
+        if (old)
+            old->hide();
         currentInput = nullptr;   // 绕过 showKeyboard 的「同框同键盘」早退
         showKeyboard(input);
     }
@@ -162,6 +172,8 @@ void InputManager::setTextLayout(TextLayout layout)
 
 void InputManager::toggleTextLayout()
 {
+    if (!mainWidget)
+        return;   // 主窗已销毁：切换布局无处可弹
     setTextLayout(m_layout == T9 ? Qwerty : T9);
 }
 
@@ -199,7 +211,9 @@ bool InputManager::isKeyboardWidget(QWidget* w) const
  */
 void InputManager::hideKeyboards()
 {
-    keyboard->hide();
+    // QPointer 判空：宿主主窗已销毁时这些指针已归零（见头文件成员注释）
+    if (keyboard)
+        keyboard->hide();
     if (t9Keyboard)
         t9Keyboard->hide();
     if (datePicker)
@@ -218,6 +232,8 @@ void InputManager::hideKeyboards()
 void InputManager::showKeyboard(QWidget* now)
 {
     if (!now) return;
+    // 主窗已销毁（QPointer 归零）：无处可弹，也别再碰它的子控件
+    if (!mainWidget) return;
 
     // 弹键盘就不能同时留着日历：两者都占主窗下半，叠一起互相抢点击
     if (datePicker && datePicker->isVisible()) {
@@ -243,6 +259,8 @@ void InputManager::showKeyboard(QWidget* now)
         target = textKeyboard();
     }
 
+    if (!target)
+        return;   // 键盘控件已被宿主销毁（QPointer 归零）
     if (target == t9Keyboard && t9Keyboard) {
         if (numericMode)
             t9Keyboard->setMode(AeaQt::T9Keyboard::Digits);

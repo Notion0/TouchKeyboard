@@ -1,6 +1,7 @@
 #include "T9PinyinEngine.h"
 
 #include <QMutex>
+#include <QPointer>
 #include <QTimer>
 
 #include <QCoreApplication>
@@ -713,9 +714,9 @@ namespace {
 class T9LoadThread : public QThread
 {
 public:
-    T9LoadThread(T9PinyinEngine *engine,
-                 std::function<void(QSharedPointer<const T9PinyinData>)> done)
-        : QThread(engine), m_done(std::move(done)) {}
+    // 不接收父对象：见 loadAsync 里「线程去父对象」的注释
+    explicit T9LoadThread(std::function<void(QSharedPointer<const T9PinyinData>)> done)
+        : QThread(nullptr), m_done(std::move(done)) {}
 
     QSharedPointer<const T9PinyinData> (*build)() = nullptr;
 
@@ -758,14 +759,27 @@ void T9PinyinEngine::loadAsync()
     }
     m_loading = true;
 
-    // 后台线程只构建局部对象，经 queued 调用回到本对象所在线程再一次性替换（T8）
-    auto *thread = new T9LoadThread(this, [this](QSharedPointer<const T9PinyinData> data) {
-        QMetaObject::invokeMethod(this, [this, data] {
-            publishSharedData(data);   // 先发布：后建的实例（含轮询中的）立刻能复用
+    // 后台线程只构建局部对象，经 queued 调用回到本对象所在线程再一次性替换（T8）。
+    // ⚠ 线程去父对象：引擎先被销毁时，带父对象的 QThread 会被一起 delete，
+    //   而线程还在跑 → ~QThread 直接 qFatal（"Destroyed while thread is still
+    //   running"）。改成无父对象 + finished→deleteLater 自清理，跑完才删，
+    //   与引擎生命周期彻底解耦。
+    // ⚠ 回调一律经 invokeMethod(qApp, ...) 回主线程：publishSharedData /
+    //   releaseSharedLoading 虽各有互斥锁，共享状态的发布统一收敛到 GUI 线程，
+    //   免得哪个宿主把引擎建到工作线程上时跨线程改静态量。
+    // ⚠ 判活用 QPointer：引擎可能在本回调排队期间就销毁了，裸 this 会 UAF。
+    QPointer<T9PinyinEngine> guard(this);
+    auto *thread = new T9LoadThread([guard](QSharedPointer<const T9PinyinData> data) {
+        QMetaObject::invokeMethod(qApp, [guard, data] {
+            // 先无条件发布并释放共享加载标记：首个引擎可能已经销毁，
+            // 不发布的话其他实例（含轮询中的）永远等不到数据
+            publishSharedData(data);
             releaseSharedLoading();
-            m_data = data;
-            m_loading = false;
-            emit ready();
+            if (!guard)
+                return;
+            guard->m_data = data;
+            guard->m_loading = false;
+            emit guard->ready();
         }, Qt::QueuedConnection);
     });
     thread->build = &T9PinyinEngine::buildData;
