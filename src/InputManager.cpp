@@ -158,7 +158,7 @@ void InputManager::setTextLayout(TextLayout layout)
         return;   // Init 前：只记布局，Init 时按它创建
 
     AeaQt::AbstractKeyboard *now = textKeyboard();
-    if (old && now != old)
+    if (old && now && now != old)
         now->setChineseMode(chinese);   // 英文-only 字段下请求中文会被键盘自行忽略
 
     if (wasShown && currentInput) {
@@ -282,7 +282,8 @@ void InputManager::showKeyboard(QWidget* now)
     currentInput = now;
 
     // 只显示目标键盘，另一个收起
-    keyboard->setVisible(target == keyboard);
+    if (keyboard)
+        keyboard->setVisible(target == keyboard);
     if (t9Keyboard)
         t9Keyboard->setVisible(target == t9Keyboard);
 
