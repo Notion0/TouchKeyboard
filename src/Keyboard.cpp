@@ -20,6 +20,10 @@
 
 #include <QRegularExpression>
 #include <QDebug>
+#include <QMutex>
+#include <QPointer>
+#include <QThread>
+#include <QWeakPointer>
 #include "ui_Keyboard.h"
 #include "TouchKbdDict.h"
 
@@ -714,15 +718,11 @@ ChineseWidget::ChineseWidget(QWidget *parent) :
     // 字典随模板 qrc 内置（见 resources/TouchKeyboard.qrc），无条件加载：
     // 中文输入法是固能力，不做宏开关（旧版三个 ENABLED_*_CHINESE_LIB 宏无任何
     // 定义方，迁移 PUPSIT 时曾因删除宿主 define 导致三表全被编译出去、候选
-    // 全空——宏开关正是这类静默失效的根因，故整体移除）
-    loadChineseLib();
-    loadChinesePhraseLib();
-    loadGoogleChineseLib();
-
-    // 空库总检：三个字典全部没 load 上来时候选栏只剩原始拼音（中文输入静默
-    // 失效）。qWarning 不受 QT_NO_DEBUG_OUTPUT 影响，发布构建也能在日志里看见
-    if (m_data.isEmpty())
-        qWarning() << "拼音字典全部为空：中文候选输入不可用（检查 qrc 资源路径/alias）";
+    // 全空——宏开关正是这类静默失效的根因，故整体移除）。
+    // 三份字典合计 11.5 MB / 47.5 万行：在 GUI 线程同步解析会在嵌入式 ARM 上阻塞启动 ~5 秒。
+    // 改为后台 QThread 异步加载 + 进程级共享缓存（与 T9PinyinEngine::loadAsync 同模式），
+    // 加载完成前输入拼音保留原始缓冲，就绪瞬间自动刷新候选。
+    loadAsync();
 
     setFocusPolicy(Qt::NoFocus);
     /* 设置为列表显示模式 */
@@ -815,21 +815,34 @@ void ChineseWidget::setText(const QString &text)
 
     /* 空缓冲直接返回：onItemClicked 提交候选后调 setText("") 只为清空，
      * 原写法会补一条空文本条目占在候选行里（提交后候选区留一条空白） */
-    if (text.isEmpty())
+    if (text.isEmpty()) {
+        m_pendingText.clear();
         return;
+    }
 
     addOneItem(text);
 
-    if (! m_data.contains(text.left(1))) {
+    /* 词典尚未就绪（后台线程仍在解析）：先暂存拼音，就绪瞬间由 applyLoadedDict
+     * 重算候选。此时候选栏已有原始拼音一条，不会表现为「输入无反应」。 */
+    if (!m_data) {
+        m_pendingText = text;
+        return;
+    }
+    m_pendingText.clear();
+
+    const QString key = text.left(1);
+    auto it = m_data->constFind(key);
+    if (it == m_data->constEnd()) {
         return;
     }
 
     /* 通过获取首字母索引词库内容，用于加快匹配词(组)。 */
-    const QList<QPair<QString, QString> > &tmp = m_data[text.left(1)];
+    const QList<QPair<QString, QString> > &tmp = it.value();
     for (int i = 0; i < tmp.count(); i++) {
         const QPair<QString, QString> &each = tmp.at(i);
         /* 模糊匹配 */
-        if (each.first.left(text.size()) != text)
+        if (each.first.size() < text.size()
+            || !each.first.startsWith(text))
             continue;
 
         /* 添加到候选栏, 并限制数量 */
@@ -890,135 +903,190 @@ void ChineseWidget::setCapPixels(int px)
     }
 }
 
-void ChineseWidget::loadChineseLib()
+namespace {
+
+using ChineseDictMap = QMap<QString, QList<QPair<QString, QString> > >;
+
+void appendChineseLib(ChineseDictMap &data)
 {
     QFile pinyin;
-    if (! openTouchKbdDict(pinyin, QStringLiteral(TOUCHKBD_PINYIN_DICT))) {
+    if (!openTouchKbdDict(pinyin, QStringLiteral(TOUCHKBD_PINYIN_DICT))) {
         qWarning() << "拼音单字字典打开失败（中文候选不可用）：" << TOUCHKBD_PINYIN_DICT;
         return;
     }
 
-    while (! pinyin.atEnd()) {
-        QString buf = QString::fromUtf8(pinyin.readLine()).trimmed();
-        const QRegularExpression regExp(QStringLiteral("^[\u4E00-\u9FA5]+"));
-        if (!regExp.match(buf).hasMatch())
+    /* 正则提到循环外只编译一次：原写法每行现构造 QRegularExpression，5 千行单字库
+     * 就要把模式重编译 5 千遍 */
+    static const QRegularExpression regExp(QStringLiteral("^[\u4E00-\u9FA5]+"));
+    while (!pinyin.atEnd()) {
+        const QString buf = QString::fromUtf8(pinyin.readLine()).trimmed();
+        const QRegularExpressionMatch singleMatch = regExp.match(buf);
+        if (!singleMatch.hasMatch())
             continue;
 
-        const QRegularExpressionMatch singleMatch = regExp.match(buf);
-        QString first = buf.right(buf.size() - singleMatch.capturedLength());
-        QString second = singleMatch.captured(0);
-
-        QList<QPair<QString, QString> > &tmp = m_data[first.left(1)];
-        tmp.append(qMakePair(first, second));
+        const QString first = buf.mid(singleMatch.capturedLength());
+        if (first.isEmpty())
+            continue;
+        const QString second = singleMatch.captured(0);
+        data[first.left(1)].append(qMakePair(first, second));
     }
-
     pinyin.close();
 }
 
-void ChineseWidget::loadChinesePhraseLib()
+void appendChinesePhraseLib(ChineseDictMap &data)
 {
-    /* 加载词组字库内容 */
     QFile pinyin;
-    if (! openTouchKbdDict(pinyin, QStringLiteral(TOUCHKBD_PINYIN_PHRASE_DICT))) {
+    if (!openTouchKbdDict(pinyin, QStringLiteral(TOUCHKBD_PINYIN_PHRASE_DICT))) {
         qWarning() << "拼音词组字典打开失败（词组候选不可用）：" << TOUCHKBD_PINYIN_PHRASE_DICT;
         return;
     }
 
-    /* 按行读取内容 */
-    while (! pinyin.atEnd()) {
-        QString buf = QString::fromUtf8(pinyin.readLine()).trimmed();
-        if (buf.isEmpty())
+    while (!pinyin.atEnd()) {
+        const QString buf = QString::fromUtf8(pinyin.readLine()).trimmed();
+        if (buf.isEmpty() || buf.at(0) == QLatin1Char('#'))
             continue;
 
-        /* 去除#号后的注释内容 */
-        if (buf.left(1) == "#")
-            continue;
-
-        /* 大词库版（41 万条）：逐行正则 globalMatch 开销不可接受（实测启动多花
-         * 数秒），改字符串切分——格式固定「词组: 拼音」，indexOf(':') 一刀两断即
-         * 可，语义与正则版一致（词组侧无冒号） */
+        /* 格式固定「词组: 拼音」，indexOf(':') 一刀两断，语义与正则版一致（词组侧无冒号） */
         const int colon = buf.indexOf(QLatin1Char(':'));
         if (colon <= 0)
             continue;
-        const QString second = buf.left(colon);           /* 词组 */
-        QString first = buf.mid(colon + 1).trimmed();     /* 拼音（remove 去空格需非 const） */
-
+        const QString second = buf.left(colon);
+        QString first = buf.mid(colon + 1).trimmed();
         if (second.isEmpty() || first.isEmpty())
             continue;
 
-        QStringList strList = first.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        const QStringList strList = first.split(QLatin1Char(' '), Qt::SkipEmptyParts);
         QString abb;
         abb.reserve(strList.size());
         for (const QString &syllable : strList) {
-            /* 获得拼音词组的首字母(用于缩写匹配) */
             if (!syllable.isEmpty())
                 abb.append(syllable.at(0));
         }
         if (abb.isEmpty())
             continue;
-        QList<QPair<QString, QString> > &tmp = m_data[first.left(1)];
-        /* 将'拼音(缩写)'和'词组'写入匹配容器 */
+        QList<QPair<QString, QString> > &tmp = data[first.left(1)];
         tmp.append(qMakePair(abb, second));
-        /* 将'拼音(全拼)'和'词组'写入匹配容器 */
-        tmp.append(qMakePair(QString(first).remove(QLatin1Char(' ')), second));
+        first.remove(QLatin1Char(' '));
+        tmp.append(qMakePair(first, second));
     }
-
     pinyin.close();
 }
 
-void ChineseWidget::loadGoogleChineseLib()
+void appendGoogleChineseLib(ChineseDictMap &data)
 {
     QFile file;
-    if (! openTouchKbdDict(file, QStringLiteral(TOUCHKBD_GOOGLE_DICT))) {
+    if (!openTouchKbdDict(file, QStringLiteral(TOUCHKBD_GOOGLE_DICT))) {
         qWarning() << "谷歌字典打开失败（大字表候选不可用）：" << TOUCHKBD_GOOGLE_DICT;
         return;
     }
 
     QTextStream in(&file);
 #if (QT_VERSION >= QT_VERSION_CHECK(6,0,0))
-    in.setEncoding(QStringConverter::Encoding::Utf16); // UTF-16（BOM 自适应）
+    in.setEncoding(QStringConverter::Encoding::Utf16);
 #else
-    in.setCodec("UTF-16"); // Qt5 等价 API（BOM 自适应；setEncoding 为 Qt6 起才有）
+    in.setCodec("UTF-16");
 #endif
 
-    QStringList lines = in.readAll().split("\n");
-    if (lines.constLast().isEmpty())
-        lines.removeLast();
+    // 格式固定「汉字 权重 未知 拼音1 [拼音2 ...]」：用空格切分替代 6.5 万次正则 globalMatch
+    while (!in.atEnd()) {
+        const QString line = in.readLine().trimmed();
+        if (line.isEmpty())
+            continue;
+        const QStringList parts = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (parts.size() < 4)
+            continue;
+        const QString &hanzi = parts.at(0);
+        const QString firstKey = parts.at(3).left(1);
+        if (firstKey.isEmpty())
+            continue;
 
-    /* 逐行解析「汉字 权重 未知 拼音」——正则提到循环外只编译一次：
-     * 6.5 万行每行现构造 QRegularExpression 会把模式重编译一遍，启动明显变慢 */
-    static const QRegularExpression re(QStringLiteral(R"RX((\S+).((?:-?\d+)(?:\.\d+)).((?:-?\d+)(?:\.\d+)?).(.*))RX"));
-    for (const QString &each : lines) {
-        bool isMatching = false;
-        auto dictIt = re.globalMatch(each);
-        while (dictIt.hasNext()) {
-            const QRegularExpressionMatch dictMatch = dictIt.next();
-            isMatching = true;
-            QString hanzi = dictMatch.captured(1); // 汉字
-            QString weight = dictMatch.captured(2); // 权重
-            QString tmp = dictMatch.captured(3); // 未知
-            QString pinyin = dictMatch.captured(4); // 拼音(可能是词组)
-
-            QStringList strList = pinyin.split(" ");
-            QString abb;
-            abb.reserve(strList.count());
-            for (int i = 0; i < strList.count(); i++) {
-                /* 获得拼音词组的首字母(用于缩写匹配) */
-                abb += strList.at(i).left(1);
+        QString abb;
+        QString full;
+        abb.reserve(parts.size() - 3);
+        for (int i = 3; i < parts.size(); ++i) {
+            const QString &syl = parts.at(i);
+            if (!syl.isEmpty()) {
+                abb.append(syl.at(0));
+                full.append(syl);
             }
-
-            QList<QPair<QString, QString> > &list = m_data[pinyin.left(1)];
-            if (strList.count() > 1) {
-                /* 将'拼音(缩写)'和'词组'写入匹配容器 */
-                list.append(qMakePair(abb, hanzi));
-            }
-            /* 将'拼音(全拼)'和'词组'写入匹配容器 */
-            list.append(qMakePair(pinyin.remove(" "), hanzi));
         }
+        if (full.isEmpty())
+            continue;
 
-        if (!isMatching)
-            qDebug() << each;
+        QList<QPair<QString, QString> > &list = data[firstKey];
+        if (parts.size() > 4)
+            list.append(qMakePair(abb, hanzi));
+        list.append(qMakePair(full, hanzi));
+    }
+    file.close();
+}
+
+QSharedPointer<const ChineseDictMap> buildSharedChineseDict()
+{
+    static QMutex s_mutex;
+    static QWeakPointer<const ChineseDictMap> s_cache;
+
+    {
+        QMutexLocker lock(&s_mutex);
+        if (auto existing = s_cache.toStrongRef())
+            return existing;
     }
 
-    file.close();
+    auto dict = QSharedPointer<ChineseDictMap>::create();
+    appendChineseLib(*dict);
+    appendChinesePhraseLib(*dict);
+    appendGoogleChineseLib(*dict);
+
+    if (dict->isEmpty())
+        qWarning() << "拼音字典全部为空：中文候选输入不可用（检查 qrc 资源路径/alias）";
+
+    QMutexLocker lock(&s_mutex);
+    if (auto existing = s_cache.toStrongRef())
+        return existing;
+    s_cache = dict;
+    return dict;
+}
+
+class ChineseDictLoaderThread final : public QThread
+{
+public:
+    QPointer<ChineseWidget> target;
+    void run() override
+    {
+        const QSharedPointer<const ChineseDictMap> dict = buildSharedChineseDict();
+        if (!target)
+            return;
+        QPointer<ChineseWidget> guard = target;
+        // 必须传 guard.data()（原始 QObject*）：Qt 5.15 的模板重载 invokeMethod(QObject*, Functor, ...)
+        // 对 QPointer<T> 不会触发隐式转换，直接传 guard 会模板推导失败。
+        if (!guard)
+            return;
+        QMetaObject::invokeMethod(
+            guard.data(),
+            [guard, dict]() {
+                if (guard)
+                    guard->applyLoadedDict(dict);
+            },
+            Qt::QueuedConnection);
+    }
+};
+
+} // namespace
+
+void ChineseWidget::loadAsync()
+{
+    auto *thread = new ChineseDictLoaderThread();
+    thread->target = this;
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
+}
+
+void ChineseWidget::applyLoadedDict(const QSharedPointer<const DictMap> &dict)
+{
+    m_data = dict;
+    if (!m_pendingText.isEmpty()) {
+        const QString text = m_pendingText;
+        m_pendingText.clear();
+        setText(text);
+    }
 }

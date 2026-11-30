@@ -11,7 +11,9 @@
 #include <QStyledItemDelegate>
 #include <QAbstractItemDelegate>
 #include <QHash>
+#include <QMap>
 #include <QPair>
+#include <QSharedPointer>
 #include <QString>
 
 // ========== 新增：前置声明 UI 类 ==========
@@ -30,8 +32,12 @@ public:
     /// @brief 设置拼音缓冲文本
     void setText(const QString &text);
 
+    /// @brief 拼音词典：首字母/全拼 → (匹配串, 候选词) 列表
+    using DictMap = QMap<QString, QList<QPair<QString, QString> > >;
     /// @brief 候选条目像素字号（宿主按字号系数统一下发；0 = 用模板默认值）
     void setCapPixels(int px);
+    /// @brief 后台加载完成后在 GUI 线程接管词典，并补刷加载期间暂存的拼音缓冲
+    void applyLoadedDict(const QSharedPointer<const DictMap> &dict);
 
 signals:
     /// @brief 按键信号（码+文本），供目标行编辑接收
@@ -46,15 +52,12 @@ private:
     void addOneItem(const QString &text);
     /// @brief 候选条目当前像素字号（0 = 模板默认）
     int capPixels() const { return m_capPixels; }
-    /// @brief 加载单字拼音库（资源路径见 TOUCHKBD_PINYIN_DICT）
-    void loadChineseLib();
-    /// @brief 加载词组库（资源路径见 TOUCHKBD_PINYIN_PHRASE_DICT）
-    void loadChinesePhraseLib();
-    /// @brief 加载谷歌大字典（资源路径见 TOUCHKBD_GOOGLE_DICT）
-    void loadGoogleChineseLib();
+    /// @brief 后台线程异步加载三份拼音词典（含进程级共享缓存，不阻塞启动）
+    void loadAsync();
 
 private:
-    QMap<QString, QList<QPair<QString, QString> > > m_data;
+    QSharedPointer<const DictMap> m_data;
+    QString m_pendingText; // 词典尚未就绪时暂存的拼音缓冲，就绪后自动重算候选
     int m_capPixels = 0;   // 0 = 未下发（用 kCandidateFontPixels）
 
 protected:
