@@ -3,9 +3,48 @@
 #include "DatePicker.h"
 #include "InputManager.h"
 #include <QApplication>
+#include <QAbstractButton>
+#include <QAbstractItemView>
+#include <QAbstractSlider>
 #include <QAbstractSpinBox>
+#include <QComboBox>
+#include <QMenu>
+#include <QPlainTextEdit>
 #include <QPointer>
+#include <QTabBar>
 #include <QTimer>
+
+namespace {
+
+/// 点中的是不是“可交互控件”。空白面（页面背景/QLabel/QFrame/QScrollArea
+/// 视口/弹层底板等）返回 false，点击时保持键盘与输入焦点，避免小屏误碰空白
+/// 就收键盘；按钮、列表/表格、下拉、滑块、页签、菜单以及宿主登记的自绘可点击
+/// 组件返回 true，沿用原行为收起键盘。
+/// 只查祖先链上的明确交互类型，不按 focusPolicy 判定：QScrollArea 等容器自身
+/// 可能带焦点策略，按它判会把整页空白误算成可交互区。
+bool isInteractiveClickTarget(QWidget *widget)
+{
+    for (QWidget *w = widget; w; w = w->parentWidget()) {
+        if (w->property("dismissKeyboardOnClick").toBool())
+            return true;
+        if (qobject_cast<QAbstractButton *>(w)
+            || qobject_cast<QAbstractItemView *>(w)
+            || qobject_cast<QAbstractSlider *>(w)
+            || qobject_cast<QComboBox *>(w)
+            || qobject_cast<QAbstractSpinBox *>(w)
+            || qobject_cast<QLineEdit *>(w)
+            || qobject_cast<QTextEdit *>(w)
+            || qobject_cast<QPlainTextEdit *>(w)
+            || qobject_cast<QTabBar *>(w)
+            || qobject_cast<QMenu *>(w))
+            return true;
+        if (w->isWindow())
+            break;
+    }
+    return false;
+}
+
+} // namespace
 
 /**
  * 单例获取
@@ -432,7 +471,7 @@ void InputManager::focusChanged(QWidget *old, QWidget *now)
  * 全局事件过滤器（关键修复点）
  * - 监听鼠标点击
  * - 点击输入框：强制弹出键盘（即使焦点没变）
- * - 点击其他区域：隐藏键盘
+ * - 点击交互控件：隐藏键盘；点页面空白/标签/背景不收起
  */
 bool InputManager::eventFilter(QObject *obj, QEvent *event)
 {
@@ -480,8 +519,11 @@ bool InputManager::eventFilter(QObject *obj, QEvent *event)
             return QObject::eventFilter(obj, event);
         }
 
-        // 点击其他区域 → 隐藏
-        hideKeyboards();
+        // 点击其他区域 → 仅交互控件收起；点页面空白/标签/背景不收起。
+        // 键盘内的点击已在上面 isKeyboardWidget() 分支返回，日历在日期框分支
+        // 已接管，输入框在上一分支已 showKeyboard()。
+        if (isInteractiveClickTarget(widget))
+            hideKeyboards();
     }
 
     return QObject::eventFilter(obj, event);

@@ -27,12 +27,13 @@ const int kKeyboardHeight = 416;
 const int kCompHeight = 48;
 const int kCandHeight = 56;
 const int kGridTop = kCompHeight + kCandHeight;   // 104
-const int kRowHeight = 78;   // 104 + 4*78 = 416 自洽（高宽比 0.619）
 const int kMargin = 4;
-const int kSideWidth = 92;
-const int kMidWidth = 160;
-const int kGap = 3;           // 键帽之间的留白（绘制内缩，不改几何）
-const int kDragThreshold = 10;
+const int kGap = 3;           // 键帽之间的留白（绘制内缩）
+const int kKeyHitGap = 4;     // 相邻键命中区之间的死区（防相邻键误触）
+const int kCloseSize = 48;    // 九宫格右上角收起键命中区（≥44）
+const int kDragThreshold = 16;        // 原 10px 在 5 寸上仅约 0.87mm，易误判拖动
+const int kStripItemMin = 56;         // 横向条目最小宽（原 48）
+const int kPunctItemHeight = 56;      // 左侧标点竖条单项高（原 44）
 
 const int kMaxInputDigits = 32;  // 数字序列上限（与中文拼音缓冲同口径）
 const int kMaxCandidates = 12;   // 候选栏最多词条（其余可滚动）
@@ -131,8 +132,31 @@ void T9Key::paintEvent(QPaintEvent *)
     path.addRoundedRect(r, 6, 6);
     p.fillPath(path, face);
 
+    // 无文字 + 有图标：居中画图标（现画 QIcon，不依赖图片解码插件）
+    if (text().isEmpty() && !icon().isNull()) {
+        const int side = qRound(qMin(r.width(), r.height()) * 0.55);
+        const QRect iconRect(qRound(r.center().x()) - side / 2,
+                             qRound(r.center().y()) - side / 2,
+                             side, side);
+        icon().paint(&p, iconRect, Qt::AlignCenter,
+                     isEnabled() ? QIcon::Normal : QIcon::Disabled,
+                     isDown() ? QIcon::On : QIcon::Off);
+        return;
+    }
+
     QFont mainFont = font();
-    mainFont.setPixelSize(text().size() > 2 ? 18 : 24);
+    // 初始档：1-2 字 28px，>2 字 18px；再按实际字宽逐级缩字。
+    // 7 寸英文 Backspace@18px 约 89px > 键帽可用宽 74px，只按字符数一刀切会裁字；
+    // 这里用 horizontalAdvance 实测兜底（下限 12px），Symbols/Backspace 都完整显示。
+    int mainPx = text().size() > 2 ? 18 : 28;
+    const int availTextWidth = qMax(1, int(r.width()) - 4);
+    for (; mainPx > 12; --mainPx) {
+        QFont probe = mainFont;
+        probe.setPixelSize(mainPx);
+        if (QFontMetrics(probe).horizontalAdvance(text()) <= availTextWidth)
+            break;
+    }
+    mainFont.setPixelSize(mainPx);
     p.setFont(mainFont);
     p.setPen(ink);
     if (m_sub.isEmpty()) {
@@ -145,7 +169,7 @@ void T9Key::paintEvent(QPaintEvent *)
     const QRectF bottom(r.left(), r.top() + r.height() * 0.55, r.width(), r.height() * 0.40);
     p.drawText(top, Qt::AlignHCenter | Qt::AlignBottom, text());
     QFont subFont = font();
-    subFont.setPixelSize(14);
+    subFont.setPixelSize(16);
     p.setFont(subFont);
     p.setPen(m_active ? QColor(Qt::white) : kKeySubText);
     p.drawText(bottom, Qt::AlignHCenter | Qt::AlignTop, m_sub);
@@ -229,10 +253,10 @@ void T9Strip::relayoutItems()
     const QFontMetrics fm(f);
     int pos = 0;
     for (const QString &item : m_items) {
-        // 横向按文字宽 + 左右留白（单字也不小于 48，保证可点）；纵向固定行高
+        // 横向按文字宽 + 左右留白（单字也不小于 kStripItemMin=56，保证可点）；纵向固定行高
         const int len = m_orientation == Qt::Horizontal
-                ? qMax(48, fm.horizontalAdvance(item) + 28)
-                : 44;
+                ? qMax(kStripItemMin, fm.horizontalAdvance(item) + 28)
+                : kPunctItemHeight;
         m_starts.append(pos);
         m_lengths.append(len);
         pos += len;
@@ -301,6 +325,9 @@ void T9Strip::mousePressEvent(QMouseEvent *event)
     m_dragging = false;
     m_pressAxis = axis(event->pos());
     m_pressScroll = m_scroll;
+    // 记住按下时的条目：抬起时若手指小范围滑动（< kDragThreshold）越到邻格，
+    // 只按原按下条目判定，避免选中/上屏相邻候选或标点。
+    m_pressIndex = itemAt(event->pos());
 }
 
 void T9Strip::mouseMoveEvent(QMouseEvent *event)
@@ -318,12 +345,14 @@ void T9Strip::mouseMoveEvent(QMouseEvent *event)
 void T9Strip::mouseReleaseEvent(QMouseEvent *event)
 {
     const bool click = m_pressed && !m_dragging;
+    const int pressedIndex = m_pressIndex;
     m_pressed = false;
     m_dragging = false;
+    m_pressIndex = -1;
     if (!click)
         return;
     const int index = itemAt(event->pos());
-    if (index >= 0)
+    if (index >= 0 && index == pressedIndex)
         emit itemClicked(index);
 }
 
@@ -343,17 +372,17 @@ T9Keyboard::T9Keyboard(QWidget *parent)
     m_engine->loadAsync();
 
     m_compBar = new T9Strip(Qt::Horizontal, this);
-    m_compBar->setFontPixelSize(18);
+    m_compBar->setFontPixelSize(22);
     m_compBar->setColors(Qt::transparent, Qt::white, kKeyActive);
     connect(m_compBar, &T9Strip::itemClicked, this, &T9Keyboard::onCompositionClicked);
 
     m_candBar = new T9Strip(Qt::Horizontal, this);
-    m_candBar->setFontPixelSize(22);
+    m_candBar->setFontPixelSize(26);
     m_candBar->setColors(kKeyFace, kKeyText, kKeyActive);
     connect(m_candBar, &T9Strip::itemClicked, this, &T9Keyboard::onCandidateClicked);
 
     m_punctStrip = new T9Strip(Qt::Vertical, this);
-    m_punctStrip->setFontPixelSize(22);
+    m_punctStrip->setFontPixelSize(24);
     m_punctStrip->setColors(kKeyFunction, kKeyText, kKeyActive);
     connect(m_punctStrip, &T9Strip::itemClicked, this, &T9Keyboard::onPunctClicked);
 
@@ -362,6 +391,8 @@ T9Keyboard::T9Keyboard(QWidget *parent)
     m_keys.at(KeyBack)->setAutoRepeat(true);
     m_keys.at(KeyBack)->setAutoRepeatDelay(500);
     m_keys.at(KeyBack)->setAutoRepeatInterval(80);
+    m_keys.at(KeyHide)->setLabels(QString());
+    m_keys.at(KeyHide)->setIcon(keyIcon(KeyIcon::Hide, kKeyText));
 
     for (int i = 0; i < 24; ++i) {
         T9Key *key = new T9Key(this);
@@ -393,7 +424,8 @@ T9Key *T9Keyboard::addKey(int id)
 {
     T9Key *key = new T9Key(this);
     const bool function = id == KeySymbol || id == KeyNum || id == KeyLang
-            || id == KeyBack || id == KeyClear || id == KeyEnter || id == KeyLayout;
+            || id == KeyBack || id == KeyClear || id == KeyEnter || id == KeyLayout
+            || id == KeyHide;
     key->setRole(function ? T9Key::Function : T9Key::Normal);
     connect(key, &QAbstractButton::clicked, this, [this, id] { onKey(id); });
     return key;
@@ -401,40 +433,63 @@ T9Key *T9Keyboard::addKey(int id)
 
 void T9Keyboard::layoutKeys()
 {
+    /*
+     * 小屏自适应键位（2026-12-15）：
+     * - 宽度由宿主按屏下发（5in 704 / 7in 584；不接宿主时默认 672）；边列/中列按
+     *   width() 推导，右列右缘锚定 width()−kMargin，任意宽度都不出界；
+     * - 高度不再写死：4 行等分 (height() − kGridTop)，
+     *   5in 宿主设 504（rowH=100）、7in 设 448（rowH=86）；默认 416 得回 78；
+     * - 相邻键几何之间留 kKeyHitGap=4，绘制再各内缩 kGap=3 → 视觉缝约 10px，
+     *   手指落在缝里不触发相邻键，也不收起键盘；
+     * - 默认 672x416 时 rowH=78、keyH=74、side=92、midWidth=154。
+     */
+    const int rowH = qMax(1, (height() - kGridTop) / 4);
+    const int keyH = qMax(1, rowH - kKeyHitGap);
+    const int side = qMax(56, qRound((width() - 2 * kMargin) * 92.0 / 664.0));
     const int left = kMargin;
-    const int mid = kMargin + kSideWidth;
-    const int right = mid + 3 * kMidWidth;
-    auto rowY = [](int row) { return kGridTop + row * kRowHeight; };
+    const int rightX = width() - kMargin - side;
+    const int midX = left + side + kKeyHitGap;
+    const int midWidth = qMax(1, (rightX - midX - 3 * kKeyHitGap) / 3);
+    auto rowY = [rowH](int row) { return kGridTop + row * rowH; };
 
-    m_compBar->setGeometry(kMargin, 0, width() - 2 * kMargin, kCompHeight);
+    const int compWidth = qMax(1, width() - 2 * kMargin - kCloseSize - kKeyHitGap);
+    m_compBar->setGeometry(kMargin, 0, compWidth, kCompHeight);
     m_candBar->setGeometry(kMargin, kCompHeight, width() - 2 * kMargin, kCandHeight);
+    m_keys.at(KeyHide)->setGeometry(width() - kMargin - kCloseSize, 0,
+                                    kCloseSize, kCompHeight);
 
-    m_keys.at(KeySymbol)->setGeometry(left, rowY(0), kSideWidth, kRowHeight);
+    m_keys.at(KeySymbol)->setGeometry(left, rowY(0), side, keyH);
     m_punctStrip->setGeometry(left + kGap, rowY(1) + kGap,
-                              kSideWidth - 2 * kGap, 2 * kRowHeight - 2 * kGap);
-    m_keys.at(KeyNum)->setGeometry(left, rowY(3), kSideWidth, kRowHeight);
+                              side - 2 * kGap, 2 * rowH - 2 * kGap);
+    m_keys.at(KeyNum)->setGeometry(left, rowY(3), side, keyH);
 
     for (int n = 1; n <= 9; ++n) {
         const int row = (n - 1) / 3;
         const int col = (n - 1) % 3;
-        m_keys.at(KeyD1 + n - 1)->setGeometry(mid + col * kMidWidth, rowY(row),
-                                              kMidWidth, kRowHeight);
+        m_keys.at(KeyD1 + n - 1)->setGeometry(
+                    midX + col * (midWidth + kKeyHitGap),
+                    rowY(row), midWidth, keyH);
     }
     // 末行三键各占一列：中/英 | 0 空格 | 全键盘（布局切换，回 26 键）。
     // aerocount 分叉线删掉大小写键后是两键各 1.5 列；合回模板并存时第三列给布局切换
-    m_keys.at(KeyLang)->setGeometry(mid, rowY(3), kMidWidth, kRowHeight);
-    m_keys.at(KeyD0)->setGeometry(mid + kMidWidth, rowY(3), kMidWidth, kRowHeight);
-    m_keys.at(KeyLayout)->setGeometry(mid + 2 * kMidWidth, rowY(3), kMidWidth, kRowHeight);
+    m_keys.at(KeyLang)->setGeometry(midX, rowY(3), midWidth, keyH);
+    m_keys.at(KeyD0)->setGeometry(midX + (midWidth + kKeyHitGap), rowY(3),
+                                  midWidth, keyH);
+    m_keys.at(KeyLayout)->setGeometry(midX + 2 * (midWidth + kKeyHitGap), rowY(3),
+                                      midWidth, keyH);
 
-    m_keys.at(KeyBack)->setGeometry(right, rowY(0), kSideWidth, kRowHeight);
-    m_keys.at(KeyClear)->setGeometry(right, rowY(1), kSideWidth, kRowHeight);
-    m_keys.at(KeyEnter)->setGeometry(right, rowY(2), kSideWidth, 2 * kRowHeight);
+    m_keys.at(KeyBack)->setGeometry(rightX, rowY(0), side, keyH);
+    m_keys.at(KeyClear)->setGeometry(rightX, rowY(1), side, keyH);
+    m_keys.at(KeyEnter)->setGeometry(rightX, rowY(2), side, 2 * rowH - kKeyHitGap);
 
-    // 符号页：左列 + 中间三列、上三行，8 列 x 3 行
-    const int symbolWidth = (right - left) / 8;
+    // 符号页：8 列 x 3 行，占 left..rightX（避开右列退格/清空/确认），
+    // 8 列之间与末列到右列各留 kKeyHitGap 死区；m_symbolKeys 建在 m_keys 之后、
+    // Z 序在上，若按全宽铺会盖住右列按键（对抗审查抓到的回归）。
+    const int symbolWidth = qMax(1, (rightX - left - 8 * kKeyHitGap) / 8);
     for (int i = 0; i < m_symbolKeys.size(); ++i) {
-        m_symbolKeys.at(i)->setGeometry(left + (i % 8) * symbolWidth, rowY(i / 8),
-                                        symbolWidth, kRowHeight);
+        m_symbolKeys.at(i)->setGeometry(
+                    left + (i % 8) * (symbolWidth + kKeyHitGap),
+                    rowY(i / 8), symbolWidth, keyH);
     }
 }
 
@@ -447,10 +502,11 @@ void T9Keyboard::paintEvent(QPaintEvent *)
     p.fillPath(path, brandPanelColor());
 
     if (m_echoActive) {
-        // 回显画在组合栏区域（该栏已让位隐藏）；超长靠左省略，保留最新输入
-        const QRect r(kMargin + 12, kGap, width() - 2 * kMargin - 24, kCompHeight - 2 * kGap);
+        // 回显画在组合栏区域（该栏已让位隐藏）；右侧让出收起键，超长靠左省略
+        const QRect r(m_compBar->x() + 12, kGap,
+                      qMax(1, m_compBar->width() - 24), kCompHeight - 2 * kGap);
         QFont f = font();
-        f.setPixelSize(20);
+        f.setPixelSize(24);
         p.setFont(f);
         p.setPen(kKeyText);
         p.drawText(r, Qt::AlignVCenter | Qt::AlignLeft,
@@ -458,8 +514,12 @@ void T9Keyboard::paintEvent(QPaintEvent *)
     }
 }
 
-void T9Keyboard::resizeEvent(QResizeEvent *)
+void T9Keyboard::resizeEvent(QResizeEvent *e)
 {
+    AbstractKeyboard::resizeEvent(e);
+    // 外部钳宽/放大后必须重排：键帽是绝对坐标，构造期 layoutKeys() 只跑一次，
+    // 不随 resize 更新就会右列出界（2026-11-20 板上实测「数字的右侧没有显示出来」）。
+    layoutKeys();
     const QRegion m = roundedWindowMask(size(), kCornerRadius);
     if (mask() != m)
         setMask(m);
@@ -656,6 +716,11 @@ void T9Keyboard::onKey(int id)
         hide();
         return;
     }
+    case KeyHide:
+        // 只收起键盘，不主动 clearFocus：不触发 editingFinished，输入框保持焦点；
+        // 再次点同一输入框时 InputManager::eventFilter 的输入框分支会重新 show。
+        hide();
+        return;
     case KeyClear: {
         resetComposition();
         QWidget *w = QApplication::focusWidget();

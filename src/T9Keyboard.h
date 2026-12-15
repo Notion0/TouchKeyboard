@@ -75,6 +75,7 @@ private:
     int m_scroll = 0;
     int m_pressAxis = 0;
     int m_pressScroll = 0;
+    int m_pressIndex = -1;   // 按下时命中的条目下标（抬起须落在同一项才算点击）
     bool m_pressed = false;
     bool m_dragging = false;
     int m_fontPx = 20;
@@ -118,6 +119,7 @@ private:
         KeyD1, KeyD2, KeyD3, KeyD4, KeyD5, KeyD6, KeyD7, KeyD8, KeyD9,
         KeyLang, KeyD0, KeyLayout,
         KeyBack, KeyClear, KeyEnter,
+        KeyHide,
         KeyCount
     };
 

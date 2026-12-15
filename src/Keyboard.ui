@@ -62,7 +62,7 @@ QWidget#Keyboard { background: transparent; }</string>
       <property name="maximumSize">
        <size>
         <width>16777215</width>
-        <height>40</height>
+        <height>48</height>
        </size>
       </property>
       <property name="font">
@@ -70,7 +70,7 @@ QWidget#Keyboard { background: transparent; }</string>
         <family>Microsoft YaHei</family>
        </font>
       </property>
-      <layout class="QHBoxLayout" name="horizontalLayout" stretch="0,0,0">
+      <layout class="QHBoxLayout" name="horizontalLayout" stretch="0,1,0">
        <property name="spacing">
         <number>3</number>
        </property>
@@ -128,7 +128,7 @@ QWidget#Keyboard { background: transparent; }</string>
         <widget class="QWidget" name="candidateContainer" native="true">
          <property name="minimumSize">
           <size>
-           <width>450</width>
+           <width>0</width>
            <height>0</height>
           </size>
          </property>
@@ -160,8 +160,8 @@ color: rgb(255, 255, 255);</string>
          </property>
          <property name="maximumSize">
           <size>
-           <width>30</width>
-           <height>30</height>
+           <width>44</width>
+           <height>44</height>
           </size>
          </property>
          <property name="font">

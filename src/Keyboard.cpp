@@ -242,8 +242,9 @@ Keyboard::Keyboard(QWidget *parent) :
     applyKeyLabels();
     updateCloseButton();
 
-    // 初始中英态为英文（m_isChinese=false）：候选区收起、中英键帽停在
-    // m_modes.first() 的「en」，两处一致，故只需刷一次候选区可见性
+    // 7 寸 584 宽时标题栏若按 .ui 旧最小宽（左 120 + 候选区 450 + 关闭 44
+    // + 边距/间距）需 634px，关闭钮会被挤出键盘。候选区去掉固定最小宽并吸收
+    // 剩余宽度；标题栏固定 48 高与 44px 关闭钮对齐（见 updateCloseButton）。
     updateLangState();
 }
 
@@ -368,8 +369,13 @@ void Keyboard::applyKeyLabels()
 /// 标题栏收起钮：flat + 现画图标 + 44 命中区（kCloseButtonSize）。
 /// .ui 里 btnClose 的 maximumSize 仍是 30×30、标题栏 40 高——那两项在 Designer
 /// 里改不动运行时，故运行时按规格表强制下发；.ui 同步改（见 Keyboard.ui）。
+/// 标题栏收起钮：flat + 现画图标 + 44 命中区（kCloseButtonSize）。
+/// 标题栏固定 48 高（kTitleBarHeight）：.ui 里标题栏最大 40、btnClose 最大 30×30
+/// 与 44 命中区冲突（关闭钮会被压出标题栏/压进第一行键），运行时与 .ui 两处同步。
 void Keyboard::updateCloseButton()
 {
+    if (ui->titleBar)
+        ui->titleBar->setFixedHeight(AeaQt::kTitleBarHeight);
     QPushButton *closeBtn = ui->btnClose;
     if (!closeBtn)
         return;

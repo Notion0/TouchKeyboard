@@ -3,7 +3,10 @@
 // numericInput 动态属性为真弹九宫格数字模式（T9Keyboard::Digits），否则弹文本键盘；
 // 文本键盘有两种布局并存：26 键全键盘 Keyboard 与九宫格 T9Keyboard，
 // 由 setTextLayout() 设默认、键盘上的「九宫格/全键盘」键运行期切换。
-// 失焦或点击非输入区自动收起。
+// 失焦、点击交互控件、确认/收起键时收起；点页面空白/标签/弹层底板不收起。
+// ⚠ 宿主空白容器/覆盖层/面板不得用 Qt::StrongFocus（含 ClickFocus）：Qt 在
+//   eventFilter 之前就按焦点策略抢走输入框焦点，focusChanged 会跟着收键盘；
+//   需程序化占焦点的容器用 Qt::TabFocus，滚动区用 Qt::NoFocus。
 //
 // ⚠ 接入必读（2026-09-24 起）：键盘是 Init(parent) 传入父窗口的【普通子控件】，
 //   不是顶层 Tool 窗—— Weston/X11 下顶层工具窗每次映射都被抢走激活权，主窗失活触发
@@ -43,6 +46,11 @@ public:
     static InputManager* Instance();
 
     void Init(QWidget *parent);
+
+    /// @brief 立即收起当前键盘/日历。宿主自绘可点击组件（如状态栏账户区、翻页钮）
+    ///        若只部分区域可点，可在真正命中动作时主动调用，而不是把整个控件
+    ///        登记为 dismissKeyboardOnClick 导致点空白也收起。
+    void dismissKeyboard() { hideKeyboards(); }
 
     /// @brief 设置文本键盘布局（默认 Qwerty）。Init 前后都可调；键盘上的布局切换键
     ///        也走这里，所以宿主读 textLayout() 即可拿到用户最后选的布局（不持久化，
