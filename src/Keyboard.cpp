@@ -258,6 +258,10 @@ Keyboard::~Keyboard()
 void Keyboard::resizeEvent(QResizeEvent *e)
 {
     Q_UNUSED(e);   // 尺寸改由 size() 取；与 paintEvent 同风格显式消参
+    // 同步内部 frame 尺寸：.ui 顶层无 layout，frame 默认固定 990x300；
+    // 宿主缩窄/拉宽键盘时同步 geometry，确保标题栏收起键贴紧最右上角
+    if (ui->frame && ui->frame->geometry() != rect())
+        ui->frame->setGeometry(rect());
     // 顺序不能反：stretch 先按新宽度重算，resizeButton 的缩字估宽才准
     applyRowStretches();
     resizeButton();
@@ -383,7 +387,7 @@ void Keyboard::updateCloseButton()
     closeBtn->setFocusPolicy(Qt::NoFocus);
     closeBtn->setMinimumSize(AeaQt::kCloseButtonSize, AeaQt::kCloseButtonSize);
     closeBtn->setMaximumSize(AeaQt::kCloseButtonSize, AeaQt::kCloseButtonSize);
-    closeBtn->setIcon(keyIcon(KeyIcon::Hide));
+    closeBtn->setIcon(keyIcon(KeyIcon::Hide, AeaQt::titleInkColor()));
     closeBtn->setIconSize(QSize(AeaQt::kCloseButtonSize - 12,
                                 AeaQt::kCloseButtonSize - 12));
     closeBtn->setProperty("tkIconSet", true);
@@ -521,8 +525,11 @@ void Keyboard::switchEnOrCh()
 
 void Keyboard::updateLangState()
 {
-    // 候选区仅中文态常驻：英文态收起（容器高度随之归 0，不占标题栏空间）
-    ui->candidateContainer->setVisible(m_isChinese);
+    // 仅隐藏内部候选列表，保留 candidateContainer 透明占位（stretch=1）：
+    // 若直接隐藏容器本身，标题栏只剩 labPY 和 btnClose 两枚 Maximum 控件，
+    // QHBoxLayout 会把空白平分，导致 btnClose 离开最右上角。
+    if (m_chineseWidget)
+        m_chineseWidget->setVisible(m_isChinese);
 
     // 中/英切换键（空格左邻）键帽文本同时表达"当前态/目标态"：中文态「汉/en」、
     // 英文态「en/汉」——操作员不看教程也知道当前是什么、点了会变成什么（现场要求）。
@@ -664,17 +671,19 @@ void Keyboard::fitKeyFont(KeyButton *button, int basePx, bool bold, int stretch)
 
 void Keyboard::resizeButton()
 {
-    // 标题栏收起键：禁 QSS 后 flat + 现画图标（keyIcon），命中区与图标尺寸由
+    // 标题栏收起键：禁 QSS 后 flat + 现画白图标（与标题栏文字同色），命中区与图标尺寸由
     // updateCloseButton() 按 kCloseButtonSize 统一下发（≥44 触控下限）
     if (QPushButton *closeBtn = ui->btnClose) {
         if (!closeBtn->property("tkIconSet").toBool()) {
             closeBtn->setFlat(true);
-            closeBtn->setIcon(keyIcon(KeyIcon::Hide));
+            closeBtn->setIcon(keyIcon(KeyIcon::Hide, AeaQt::titleInkColor()));
             closeBtn->setProperty("tkIconSet", true);
         }
         const int side = qMin(closeBtn->width(), closeBtn->height());
-        if (side > 0)
-            closeBtn->setIconSize(QSize(side, side));
+        if (side > 0) {
+            const int iconSide = qMax(16, side - 12);
+            closeBtn->setIconSize(QSize(iconSide, iconSide));
+        }
     }
 
     foreach (KeyButton *button, findChildren<KeyButton *>()) {
