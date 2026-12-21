@@ -45,6 +45,7 @@ public:
     void setItems(const QStringList &items);
     const QStringList &items() const { return m_items; }
     void setPlaceholder(const QString &text);   // 无条目时显示的灰字，不可点
+    void setEchoText(const QString &text);     // 密码回显占横向左侧，候选条目避让
     void setHighlight(int index);
     void setFontPixelSize(int px);
     void setColors(const QColor &background, const QColor &text, const QColor &accent);
@@ -71,6 +72,8 @@ private:
     QList<int> m_starts;
     QList<int> m_lengths;
     QString m_placeholder;
+    QString m_echoText;
+    int m_echoWidth = 0;
     int m_highlight = -1;
     int m_scroll = 0;
     int m_pressAxis = 0;
@@ -125,6 +128,7 @@ private:
 
     T9Key *addKey(int id);
     void layoutKeys();
+    void layoutHeader();
     void applyMode();
 
     void onKey(int id);

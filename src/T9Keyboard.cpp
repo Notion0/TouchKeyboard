@@ -24,13 +24,12 @@ const QColor kKeySubText(120, 120, 120);
 
 const int kKeyboardWidth = 672;
 const int kKeyboardHeight = 416;
-const int kCompHeight = 48;
-const int kCandHeight = 56;
-const int kGridTop = kCompHeight + kCandHeight;   // 104
+const int kHeaderH = 64;
+const int kGridTop = kHeaderH;   // 64：输入态切换不改变主键区位置
 const int kMargin = 4;
 const int kGap = 3;           // 键帽之间的留白（绘制内缩）
 const int kKeyHitGap = 4;     // 相邻键命中区之间的死区（防相邻键误触）
-const int kCloseSize = 48;    // 九宫格右上角收起键命中区（≥44）
+const int kCloseSize = 64;    // 九宫格右上角收起键命中区；可见底板 58×58、图标 32×32
 const int kDragThreshold = 16;        // 原 10px 在 5 寸上仅约 0.87mm，易误判拖动
 const int kStripItemMin = 56;         // 横向条目最小宽（原 48）
 const int kPunctItemHeight = 56;      // 左侧标点竖条单项高（原 44）
@@ -200,6 +199,15 @@ void T9Strip::setPlaceholder(const QString &text)
     update();
 }
 
+void T9Strip::setEchoText(const QString &text)
+{
+    if (m_echoText == text)
+        return;
+    m_echoText = text;
+    relayoutItems();
+    update();
+}
+
 void T9Strip::setHighlight(int index)
 {
     m_highlight = index;
@@ -240,8 +248,8 @@ int T9Strip::maxScroll() const
 {
     if (m_starts.isEmpty())
         return 0;
-    const int content = m_starts.last() + m_lengths.last();
-    return qMax(0, content - viewLength());
+    const int content = m_starts.last() + m_lengths.last() - m_echoWidth;
+    return qMax(0, content - (viewLength() - m_echoWidth));
 }
 
 void T9Strip::relayoutItems()
@@ -252,6 +260,12 @@ void T9Strip::relayoutItems()
     f.setPixelSize(m_fontPx);
     const QFontMetrics fm(f);
     int pos = 0;
+    if (m_orientation == Qt::Horizontal && !m_echoText.isEmpty()) {
+        const int echoNeedW = fm.horizontalAdvance(m_echoText) + 24;
+        const int echoLimit = m_items.isEmpty() ? viewLength() : qMax(1, viewLength() * 3 / 5);
+        pos = qBound(0, echoNeedW, echoLimit);
+    }
+    m_echoWidth = pos;
     for (const QString &item : m_items) {
         // 横向按文字宽 + 左右留白（单字也不小于 kStripItemMin=56，保证可点）；纵向固定行高
         const int len = m_orientation == Qt::Horizontal
@@ -266,7 +280,10 @@ void T9Strip::relayoutItems()
 
 int T9Strip::itemAt(const QPoint &p) const
 {
-    const int a = axis(p) + m_scroll;
+    const int pressedAxis = axis(p);
+    if (m_orientation == Qt::Horizontal && pressedAxis < m_echoWidth)
+        return -1;
+    const int a = pressedAxis - m_echoWidth + m_scroll;
     for (int i = 0; i < m_starts.size(); ++i) {
         if (a >= m_starts.at(i) && a < m_starts.at(i) + m_lengths.at(i))
             return i;
@@ -288,8 +305,15 @@ void T9Strip::paintEvent(QPaintEvent *)
     f.setPixelSize(m_fontPx);
     p.setFont(f);
 
+    if (m_echoWidth > 0) {
+        p.setPen(m_text);
+        const QRect echoRect(12, 0, qMax(1, m_echoWidth - 24), height());
+        p.drawText(echoRect, Qt::AlignVCenter | Qt::AlignLeft,
+                   QFontMetrics(f).elidedText(m_echoText, Qt::ElideLeft, echoRect.width()));
+    }
+
     if (m_items.isEmpty()) {
-        if (!m_placeholder.isEmpty()) {
+        if (m_echoText.isEmpty() && !m_placeholder.isEmpty()) {
             QColor c = m_text;
             c.setAlpha(140);
             p.setPen(c);
@@ -298,6 +322,9 @@ void T9Strip::paintEvent(QPaintEvent *)
         }
         return;
     }
+
+    if (m_echoWidth > 0)
+        p.setClipRect(QRect(m_echoWidth, 0, qMax(0, viewLength() - m_echoWidth), height()));
 
     for (int i = 0; i < m_items.size(); ++i) {
         const int start = m_starts.at(i) - m_scroll;
@@ -438,10 +465,10 @@ void T9Keyboard::layoutKeys()
      * - 宽度由宿主按屏下发（5in 704 / 7in 584；不接宿主时默认 672）；边列/中列按
      *   width() 推导，右列右缘锚定 width()−kMargin，任意宽度都不出界；
      * - 高度不再写死：4 行等分 (height() − kGridTop)，
-     *   5in 宿主设 504（rowH=100）、7in 设 448（rowH=86）；默认 416 得回 78；
+     *   5in 宿主设 504（rowH=110）、7in 设 448（rowH=96）；默认 416 得回 88；
      * - 相邻键几何之间留 kKeyHitGap=4，绘制再各内缩 kGap=3 → 视觉缝约 10px，
      *   手指落在缝里不触发相邻键，也不收起键盘；
-     * - 默认 672x416 时 rowH=78、keyH=74、side=92、midWidth=154。
+     * - 默认 672x416 时 rowH=88、keyH=84、side=92、midWidth=154。
      */
     const int rowH = qMax(1, (height() - kGridTop) / 4);
     const int keyH = qMax(1, rowH - kKeyHitGap);
@@ -452,11 +479,7 @@ void T9Keyboard::layoutKeys()
     const int midWidth = qMax(1, (rightX - midX - 3 * kKeyHitGap) / 3);
     auto rowY = [rowH](int row) { return kGridTop + row * rowH; };
 
-    const int compWidth = qMax(1, width() - 2 * kMargin - kCloseSize - kKeyHitGap);
-    m_compBar->setGeometry(kMargin, 0, compWidth, kCompHeight);
-    m_candBar->setGeometry(kMargin, kCompHeight, width() - 2 * kMargin, kCandHeight);
-    m_keys.at(KeyHide)->setGeometry(width() - kMargin - kCloseSize, 0,
-                                    kCloseSize, kCompHeight);
+    layoutHeader();
 
     m_keys.at(KeySymbol)->setGeometry(left, rowY(0), side, keyH);
     m_punctStrip->setGeometry(left + kGap, rowY(1) + kGap,
@@ -493,6 +516,42 @@ void T9Keyboard::layoutKeys()
     }
 }
 
+void T9Keyboard::layoutHeader()
+{
+    // 左侧总宽 = 屏幕宽 − 左边距 − 收回键 − 栏间距 − 收回键右边距。
+    // 7in 584 → 508；5in 704 → 628。
+    const int availW = qMax(1, width() - kMargin - kCloseSize - kKeyHitGap - kMargin);
+    m_keys.at(KeyHide)->setGeometry(width() - kMargin - kCloseSize, 0,
+                                    kCloseSize, kHeaderH);
+
+    const bool composing = !m_echoActive
+            && ((m_mode == Chinese && !m_input.isEmpty())
+                || (m_mode == English && !m_engInput.isEmpty()));
+    if (!composing) {
+        // 数字/符号/空闲态：隐藏组合栏，候选栏独占整行，避免空首行。
+        m_compBar->setGeometry(kMargin, 0, availW, kHeaderH);
+        m_compBar->hide();
+        m_candBar->setGeometry(kMargin, 0, availW, kHeaderH);
+        m_candBar->show();
+        return;
+    }
+
+    // 组合栏按内容需求分配，限制在 120..180px；候选栏吃掉剩余宽度。
+    QFont compFont = m_compBar->font();
+    compFont.setPixelSize(22);
+    const QFontMetrics compMetrics(compFont);
+    int compNeedW = 0;
+    for (const QString &item : m_compBar->items())
+        compNeedW += qMax(kStripItemMin, compMetrics.horizontalAdvance(item) + 28);
+    const int compWidth = qBound(120, compNeedW, 180);
+
+    m_compBar->setGeometry(kMargin, 0, compWidth, kHeaderH);
+    m_compBar->show();
+    m_candBar->setGeometry(kMargin + compWidth + kKeyHitGap, 0,
+                           availW - compWidth - kKeyHitGap, kHeaderH);
+    m_candBar->show();
+}
+
 void T9Keyboard::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
@@ -500,18 +559,6 @@ void T9Keyboard::paintEvent(QPaintEvent *)
     QPainterPath path;
     path.addRoundedRect(QRectF(rect()), kCornerRadius, kCornerRadius);
     p.fillPath(path, brandPanelColor());
-
-    if (m_echoActive) {
-        // 回显画在组合栏区域（该栏已让位隐藏）；右侧让出收起键，超长靠左省略
-        const QRect r(m_compBar->x() + 12, kGap,
-                      qMax(1, m_compBar->width() - 24), kCompHeight - 2 * kGap);
-        QFont f = font();
-        f.setPixelSize(24);
-        p.setFont(f);
-        p.setPen(kKeyText);
-        p.drawText(r, Qt::AlignVCenter | Qt::AlignLeft,
-                   QFontMetrics(f).elidedText(m_echoText, Qt::ElideLeft, r.width()));
-    }
 }
 
 void T9Keyboard::resizeEvent(QResizeEvent *e)
@@ -638,17 +685,15 @@ void T9Keyboard::applyMode()
     m_keys.at(KeyEnter)->setLabels(tr("确认"));
 
     if (m_mode == Chinese) {
-        // 组合栏可见性交给各分支：中文按回显状态、英文在 refreshEnglish 里定
-        m_compBar->setVisible(!m_echoActive);
         refreshChinese();
     } else if (m_mode == English) {
         refreshEnglish();
     } else {
-        m_compBar->setVisible(false);
         m_compBar->setItems({});
         m_candBar->setItems({});
         m_candBar->setPlaceholder(QString());
     }
+    layoutHeader();
 }
 
 namespace {
@@ -844,7 +889,6 @@ void T9Keyboard::refreshEnglish()
         letters << upper << others;
     }
 
-    m_compBar->setVisible(!m_echoActive);
     if (m_echoActive) {
         m_compBar->setItems({});
         m_candBar->setItems(words + letters);
@@ -855,7 +899,8 @@ void T9Keyboard::refreshEnglish()
     m_compBar->setHighlight(-1);
     m_candBar->setHighlight(-1);
     m_candBar->setPlaceholder(QString());
-    update();   // 回显文字画在父窗口上，子栏重绘带不到它
+    layoutHeader();
+    update();   // 回显文字由候选栏自绘，随条目一起刷新
 }
 
 void T9Keyboard::setEnglishOnly(bool enabled)
@@ -910,10 +955,11 @@ void T9Keyboard::updateEcho()
         return;
     m_echoActive = active;
     m_echoText = text;
+    m_candBar->setEchoText(active ? text : QString());
     if (m_mode == English) {
         refreshEnglish();   // 字母在「组合栏 / 候选栏尾部」之间换位
     } else {
-        m_compBar->setVisible(m_mode == Chinese && !m_echoActive);
+        layoutHeader();
         update();
     }
 }
@@ -1063,6 +1109,7 @@ void T9Keyboard::resetComposition()
     } else if (m_mode == English) {
         refreshEnglish();
     }
+    layoutHeader();
 }
 
 void T9Keyboard::refreshChinese()
@@ -1092,6 +1139,7 @@ void T9Keyboard::refreshChinese()
     m_candBar->setItems(words);
     m_candBar->setPlaceholder(!m_input.isEmpty() && !m_engine->isReady()
                                   ? tr("词库加载中…") : QString());
+    layoutHeader();
 }
 
 void T9Keyboard::onCompositionClicked(int index)
