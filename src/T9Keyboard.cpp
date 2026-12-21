@@ -947,17 +947,15 @@ void T9Keyboard::setExtraWords(const QStringList &words)
 
 void T9Keyboard::updateEcho()
 {
-    // 密码框回显：字段里是圆点，键盘上显示真实已输内容，输错了当场看得见
-    const QLineEdit *edit = qobject_cast<const QLineEdit *>(QApplication::focusWidget());
-    const bool active = edit && edit->echoMode() == QLineEdit::Password;
-    const QString text = active ? edit->text() : QString();
-    if (active == m_echoActive && text == m_echoText)
+    // 安全/隐私口径（2026-12-21）：密码框输入时不在键盘上回显任何已输内容，
+    // 仅靠 m_lastTargetPassword 保护不把密码学进词表。
+    if (!m_echoActive && m_echoText.isEmpty())
         return;
-    m_echoActive = active;
-    m_echoText = text;
-    m_candBar->setEchoText(active ? text : QString());
+    m_echoActive = false;
+    m_echoText.clear();
+    m_candBar->setEchoText(QString());
     if (m_mode == English) {
-        refreshEnglish();   // 字母在「组合栏 / 候选栏尾部」之间换位
+        refreshEnglish();
     } else {
         layoutHeader();
         update();
