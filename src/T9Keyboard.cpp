@@ -339,6 +339,14 @@ void T9Strip::paintEvent(QPaintEvent *)
             hl.addRoundedRect(QRectF(cell).adjusted(4, 6, -4, -6), 6, 6);
             p.fillPath(hl, m_accent);
             p.setPen(Qt::white);
+        } else if (m_pressed && !m_dragging && i == m_pressIndex) {
+            QPainterPath pr;
+            const QRectF prRect = m_orientation == Qt::Horizontal
+                    ? QRectF(cell).adjusted(4, 6, -4, -6)
+                    : QRectF(cell).adjusted(kGap + 2, 3, -(kGap + 2), -3);
+            pr.addRoundedRect(prRect, 6, 6);
+            p.fillPath(pr, kKeyPressed);
+            p.setPen(m_text);
         } else {
             p.setPen(m_text);
         }
@@ -355,6 +363,8 @@ void T9Strip::mousePressEvent(QMouseEvent *event)
     // 记住按下时的条目：抬起时若手指小范围滑动（< kDragThreshold）越到邻格，
     // 只按原按下条目判定，避免选中/上屏相邻候选或标点。
     m_pressIndex = itemAt(event->pos());
+    if (m_pressIndex >= 0)
+        update();
 }
 
 void T9Strip::mouseMoveEvent(QMouseEvent *event)
@@ -373,9 +383,12 @@ void T9Strip::mouseReleaseEvent(QMouseEvent *event)
 {
     const bool click = m_pressed && !m_dragging;
     const int pressedIndex = m_pressIndex;
+    const bool needUpdate = m_pressIndex >= 0 && !m_dragging;
     m_pressed = false;
     m_dragging = false;
     m_pressIndex = -1;
+    if (needUpdate)
+        update();
     if (!click)
         return;
     const int index = itemAt(event->pos());
