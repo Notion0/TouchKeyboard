@@ -178,7 +178,11 @@ void addEntry(ParsedData &data, const QString &word, const QString &pinyin,
     if (e.digits.isEmpty())
         return;
     if (py.contains(QLatin1Char(' '))) {
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 14, 0))
         for (const QString &s : py.split(QLatin1Char(' '), Qt::SkipEmptyParts))
+#else
+        for (const QString &s : py.split(QLatin1Char(' '), QString::SkipEmptyParts))
+#endif
             e.abbr.append(T9PinyinEngine::letterToDigit(s.at(0)));
     }
     e.weight = weight;
@@ -207,7 +211,11 @@ void loadGoogle(ParsedData &data)
     // 行格式「汉字 词频 标志 拼 音…」：前三段按空白切，其余为拼音
     while (!in.atEnd()) {
         const QString line = in.readLine().trimmed();
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 14, 0))
         const QStringList parts = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+#else
+        const QStringList parts = line.split(QLatin1Char(' '), QString::SkipEmptyParts);
+#endif
         if (parts.size() < 4)
             continue;
         bool ok = false;

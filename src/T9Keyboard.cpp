@@ -613,6 +613,7 @@ QStringList T9Keyboard::punctuation() const
 
 QStringList T9Keyboard::symbolPage() const
 {
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 14, 0))
     if (m_symbolPage == 0) {
         return QString::fromUtf8("，。？！、：；…“”‘’（）《》—·￥【】～「」")
                 .split(QString(), Qt::SkipEmptyParts);
@@ -620,6 +621,15 @@ QStringList T9Keyboard::symbolPage() const
     // @ 放英文符号页首位（同上，2026-10-26）
     return QString::fromLatin1("@,.?!:;'\"()[]{}<>#$%&*_~")
             .split(QString(), Qt::SkipEmptyParts);
+#else
+    if (m_symbolPage == 0) {
+        return QString::fromUtf8("，。？！、：；…“”‘’（）《》—·￥【】～「」")
+                .split(QString(), QString::SkipEmptyParts);
+    }
+    // @ 放英文符号页首位（同上，2026-10-26）
+    return QString::fromLatin1("@,.?!:;'\"()[]{}<>#$%&*_~")
+            .split(QString(), QString::SkipEmptyParts);
+#endif
 }
 
 void T9Keyboard::setMode(Mode mode)
@@ -1008,8 +1018,13 @@ void T9Keyboard::rebuildWords()
 {
     m_words.clear();
     QStringList seen;   // 小写去重：学习 → 业务 → 内置，先到先得
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 14, 0))
     const QStringList builtin =
             kBuiltinWordText.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+#else
+    const QStringList builtin =
+            kBuiltinWordText.split(QLatin1Char(' '), QString::SkipEmptyParts);
+#endif
     const auto appendUnique = [&](const QString &word) {
         const QString key = word.toLower();
         if (word.isEmpty() || seen.contains(key))

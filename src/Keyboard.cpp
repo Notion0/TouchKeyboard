@@ -970,7 +970,11 @@ void appendChinesePhraseLib(ChineseDictMap &data)
         if (second.isEmpty() || first.isEmpty())
             continue;
 
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 14, 0))
         const QStringList strList = first.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+#else
+        const QStringList strList = first.split(QLatin1Char(' '), QString::SkipEmptyParts);
+#endif
         QString abb;
         abb.reserve(strList.size());
         for (const QString &syllable : strList) {
@@ -1007,7 +1011,11 @@ void appendGoogleChineseLib(ChineseDictMap &data)
         const QString line = in.readLine().trimmed();
         if (line.isEmpty())
             continue;
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 14, 0))
         const QStringList parts = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+#else
+        const QStringList parts = line.split(QLatin1Char(' '), QString::SkipEmptyParts);
+#endif
         if (parts.size() < 4)
             continue;
         const QString &hanzi = parts.at(0);
